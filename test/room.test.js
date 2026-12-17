@@ -74,3 +74,37 @@ test('reject duplicate names, invalid room, unauthorized actions',async()=>{
  assert.equal((await req(p+'action','POST',{type:'reset'})).status,403);
  assert.equal((await req('rooms/AAAAAAAAAA/state')).status,404);
 });
+
+test('script import resolves user-provided catalog entries, preserves private instructions, and merges safely',async()=>{
+ const {req}=setup(),{code,token}=(await req('rooms','POST',{})).data,p='rooms/'+code+'/';
+ const player=(await req(p+'join','POST',{name:'Tester'})).data;
+ const act=data=>req(p+'action','POST',data,token);
+ const script=[{id:'_meta',name:'Malvidra test',firstNight:['dusk','lantern','ember'],otherNight:['ember']},{id:'lantern',name:'Lantern',team:'Custom',ability:'Original ability',firstNightReminder:'ST ONLY',reminders:['Marked']},'ember'];
+ let imported=await act({type:'role-import',script});
+ assert.equal(imported.status,200);
+ assert.equal(imported.data.script.added,2);
+ assert.equal(imported.data.script.unresolved,1);
+ const [lantern,ember]=imported.data.roles;
+ assert.equal(lantern.nightOrder,2);assert.equal(lantern.otherNight,0);
+ assert.equal(ember.unresolved,true);
+ assert.equal((await act({type:'role-assign',playerId:player.state.self.id,roleId:ember.id})).status,400);
+ assert.equal((await req(p+'action','POST',{type:'role-import',script},player.token)).status,403);
+ imported=await act({type:'role-import',script,catalog:[{id:'ember',name:'Ember',team:'Custom',ability:'Original second ability',otherNightReminder:'ST SECRET'}]});
+ assert.equal(imported.status,200);assert.equal(imported.data.script.resolved,1);assert.equal(imported.data.roles.length,2);
+ assert.equal(imported.data.roles[1].id,ember.id);assert.equal(imported.data.roles[1].otherNight,1);
+ assert.equal(imported.data.roles[1].unresolved,false);
+ assert.equal((await act({type:'role-import',script:['ember','ember']})).status,400);
+ assert.equal((await act({type:'role-import',script:[{id:'incomplete',name:'Incomplete'}]})).status,400);
+ await act({type:'role-assign',playerId:player.state.self.id,roleId:lantern.id});
+ await act({type:'reveal',playerId:player.state.self.id,reveal:true});
+ const playerView=(await req(p+'state','GET',undefined,player.token)).data;
+ assert.equal(playerView.self.role.description,'Original ability');
+ assert.equal(playerView.self.role.nightReminder,undefined);
+ assert.equal(playerView.self.role.roleReminders,undefined);
+ assert.equal(playerView.script,undefined);
+ assert.equal((await req(p+'state')).data.roles,undefined);
+ await act({type:'phase',phase:'night'});
+ assert.equal((await act({type:'role-import',script})).status,400);
+ await act({type:'reset'});
+ assert.equal((await req(p+'state','GET',undefined,token)).data.roles.length,2);
+});

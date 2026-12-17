@@ -6,7 +6,7 @@ An original, independent, unofficial Storyteller companion for social-deduction 
 
 - Private Storyteller room with a live town circle, ordered seats (up to 20), living/dead state and public join control.
 - Players can join from a phone using a shareable room code/link. The host can also add offline seats and send one-time personal invitation links.
-- A custom role library, manual assignments, shuffling the assignments you selected, private reveal, and custom night order.
+- A custom role library with JSON import and export, manual assignments, shuffling the assignments you selected, private reveal, and custom night order.
 - Private reminders (including Drunk, Poisoned, Red herring and custom labels), random living-seat reminder helper, host-only notes, and individual messages.
 - Day/night phase tracking, a generic nomination and public vote tracker, player ballot buttons, manual proxy recording, and public activity log. The Storyteller decides the actual rules and outcomes.
 - Separate public spectator/OBS view. Player responses include only their own revealed role and message. Other roles, reminders, notes and invitations are never returned to public/player responses.
@@ -39,7 +39,7 @@ Use the workers.dev URL returned by Wrangler. Wrangler provisions the Durable Ob
 ## Host workflow
 
 1. Create a town. Share **Invite players**, or add seats manually and copy each personal invite.
-2. Enter your own role names, categories, descriptions and optional night order in **Role library**.
+2. Open **Role library → Import JSON** during setup. Upload or paste your own script array. A full role object has `id`, `name`, `team`, and `ability`; optional night-order and reminder fields are preserved. A script containing only role IDs needs a matching user-provided role catalog JSON (an array or object containing a `roles` array). Missing definitions are flagged as unresolved and cannot be assigned until resolved. Reimport with a catalog or edit individual pending entries. Imports merge into the library without overwriting complete roles; Export JSON lets you reuse the library in another town. No bundled character database or publisher assets are included.
 3. Assign roles to seats. Use Session tools → Shuffle assigned roles if desired. The shuffle uses the pool chosen by you; it does not calculate game-specific balance.
 4. Reveal roles individually or together. A player sees their own assignment only when revealed. Add private reminders and notes, or send an individual message.
 5. Start night/day; follow the custom night ledger; open nominations and collect ballots during day.
@@ -54,4 +54,4 @@ In local development the Node server is intended for trusted local networks; dep
 
 ## Tests
 
-`npm test` covers role privacy, host authorization, one-time invites, room isolation, phase/voting transitions, reset and invalid actions.
+`npm test` covers role privacy, host authorization, one-time invites, room isolation, phase/voting transitions, reset, invalid actions, JSON import/catalog resolution, duplicate detection, and private night instructions.

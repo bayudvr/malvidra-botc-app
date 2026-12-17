@@ -1,4 +1,5 @@
-const MAX_PLAYERS = 20, MAX_ROLES = 80;
+import {parseScript,ScriptError} from './import-script.js';
+const MAX_PLAYERS = 20, MAX_ROLES = 200;
 const ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function code(n=10) {
   return Array.from(crypto.getRandomValues(new Uint8Array(n)), b=>ABC[b & 31]).join('');
@@ -11,9 +12,9 @@ const clean = (s,n=80) => typeof s === 'string' ? s.trim().slice(0,n) : '';
 class Problem extends Error { constructor(message,status=400){ super(message); this.status=status; } }
 const ensure = (v,msg,status=400) => { if(!v) throw new Problem(msg,status); };
 const json = (data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}});
-const fail = e => e instanceof Problem ? json({error:e.message},e.status):json({error:'Server error. Try again.'},500);
+const fail = e => e instanceof ScriptError ? json({error:e.message},400) : e instanceof Problem ? json({error:e.message},e.status):json({error:'Server error. Try again.'},500);
 async function body(req) {
-  const raw=await req.text(); ensure(raw.length<=65536,'Request too large',413);
+  const raw=await req.text(); ensure(raw.length<=1048576,'Request too large',413);
   try {const b=JSON.parse(raw||'{}'); ensure(b && typeof b==='object' && !Array.isArray(b),'Invalid payload'); return b;} catch(e){if(e instanceof Problem)throw e;throw new Problem('Invalid JSON');}
 }
 function openRoom(r) {ensure(r,'Room not found',404);return r;}
@@ -46,10 +47,12 @@ function view(r,who) {
   if(who.kind==='host') {
     pub.players=r.players.map(({token, ...p})=>({...p,connected:!!token}));
     pub.roles=r.roles;
+    pub.script=r.script||null;
     pub.nomination=r.nomination;
   } else if(who.kind==='player') {
     const p=getPlayer(r,who.playerId);
-    pub.self={id:p.id,name:p.name,role:p.roleRevealed?getRole(r,p.roleId):null,message:p.message,myVote:r.nomination?.votes[p.id]||null};
+    const role=p.roleRevealed?getRole(r,p.roleId):null;
+    pub.self={id:p.id,name:p.name,role:role?{id:role.id,name:role.name,group:role.group,description:role.description}:null,message:p.message,myVote:r.nomination?.votes[p.id]||null};
   }
   return {...pub,viewer:who.kind};
 }
@@ -89,14 +92,41 @@ function hostAction(r,b){
       ensure(!r.roles.some(x=>x.id!==existing?.id&&x.name.toLowerCase()===roleName.toLowerCase()),'Role name already exists');
       ensure(existing||r.roles.length<MAX_ROLES,'Role library full');
       const obj={id:existing?.id||id(),name:roleName,group:clean(b.group,35)||'Custom',description:clean(b.description,1800),nightOrder:Number.isFinite(Number(b.nightOrder))?Math.max(0,Math.min(999,Number(b.nightOrder))):0};
-      if(existing)Object.assign(existing,obj);else r.roles.push(obj);break;
+      if(existing?.unresolved)ensure(obj.description&&obj.group!=='Unresolved','Enter the role category and ability before resolving this ID');
+      if(b.otherNight!==undefined)obj.otherNight=Math.max(0,Math.min(999,Number(b.otherNight)||0));
+      if(b.nightReminder!==undefined)obj.nightReminder=clean(b.nightReminder,1800);
+      if(b.otherNightReminder!==undefined)obj.otherNightReminder=clean(b.otherNightReminder,1800);
+      if(b.roleReminders!==undefined)obj.roleReminders=clean(b.roleReminders,1050).split(',').map(t=>clean(t,35)).filter(Boolean).slice(0,30);
+      if(existing)Object.assign(existing,obj,{unresolved:false});else r.roles.push(obj);break;
+    }
+    case 'role-import':{
+      ensure(r.phase==='setup','Import scripts during setup only');
+      const parsed=parseScript(b.script,b.catalog??null), next=r.roles.map(x=>({...x}));
+      let added=0,resolved=0,skipped=0;
+      for(const imported of parsed.roles){
+        const existing=next.find(x=>x.sourceId===imported.sourceId);
+        if(existing){
+          if(existing.unresolved&&!imported.unresolved){
+            ensure(!next.some(x=>x.id!==existing.id&&x.name.toLowerCase()===imported.name.toLowerCase()),'Role name already exists: '+imported.name);
+            Object.assign(existing,imported);resolved++;
+          }else skipped++;
+          continue;
+        }
+        const sameName=next.find(x=>x.name.toLowerCase()===imported.name.toLowerCase());
+        if(sameName){skipped++;continue;}
+        ensure(next.length<MAX_ROLES,'Role library full (200 entries)');
+        next.push({...imported,id:id()});added++;
+      }
+      r.roles=next;
+      r.script={name:parsed.name||r.script?.name||'Imported script',author:parsed.author||'',added,resolved,skipped,unresolved:next.filter(x=>x.unresolved).length};
+      break;
     }
     case 'role-delete':{
       ensure(getRole(r,b.roleId),'Role not found');r.roles=r.roles.filter(x=>x.id!==b.roleId);
       for(const x of r.players)if(x.roleId===b.roleId){x.roleId=null;x.roleRevealed=false;}break;
     }
     case 'role-assign':{
-      ensure(!b.roleId||getRole(r,b.roleId),'Role not found');const x=p();x.roleId=b.roleId||null;x.roleRevealed=false;break;
+      ensure(!b.roleId||getRole(r,b.roleId),'Role not found');ensure(!b.roleId||!getRole(r,b.roleId).unresolved,'Resolve the role details before assigning');const x=p();x.roleId=b.roleId||null;x.roleRevealed=false;break;
     }
     case 'shuffle':{
       ensure(r.players.length>=2&&r.players.every(x=>x.roleId),'Assign one role per seat first');
@@ -104,7 +134,7 @@ function hostAction(r,b){
       for(let i=pool.length-1;i>0;i--){const j=Math.floor(crypto.getRandomValues(new Uint32Array(1))[0]/4294967296*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];}
       r.players.forEach((x,i)=>{x.roleId=pool[i];x.roleRevealed=false;});break;
     }
-    case 'reveal':{const x=p();ensure(x.roleId,'Assign a role first');x.roleRevealed=!!b.reveal;break;}
+    case 'reveal':{const x=p();ensure(x.roleId&&!getRole(r,x.roleId)?.unresolved,'Assign a complete role first');x.roleRevealed=!!b.reveal;break;}
     case 'reveal-all':for(const x of r.players)if(x.roleId)x.roleRevealed=!!b.reveal;break;
     case 'tag':{
       const x=p(),tag=clean(b.tag,35);ensure(tag,'Enter a reminder');
