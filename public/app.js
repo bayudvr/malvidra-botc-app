@@ -2,6 +2,7 @@ const $=s=>document.querySelector(s),app=$('#app'),dialog=$('#dialog');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const e=esc, roomPattern=/^[A-Z2-9]{10}$/, getParams=()=>new URL(location.href);
 let room='',session='',mode='home',state=null,selected='',tab='town',busy=false,online=true,polling=false;
+let poolDraft=[],poolTargets=new Map(),poolDuplicates=false,poolGroup='',poolQuery='',poolPending=null;
 const reminders=['Drunk','Poisoned','Red herring','Protected','Ability used','Reminder'];
 const svgIcon=(name)=>({moon:'☾',sun:'☼',setup:'◇',ended:'✦'}[name]||'◇');
 const phaseLabel=s=>s.phase==='setup'?'Preparing the town':s.phase==='ended'?'Session ended':(s.phase==='night'?'Night ':'Day ')+Math.max(1,s.round);
@@ -77,7 +78,46 @@ function vote(){
 }
 function roleLibrary(){
  const pending=state.roles.filter(r=>r.unresolved).length;
- return '<div class="workspace-content"><section class="panel library-panel"><div class="panel-heading"><div><span class="eyebrow">YOUR CUSTOM SCRIPT</span><h2>Role library <span class="count muted">'+state.roles.length+'</span></h2></div><div class="library-actions">'+actionHTML('script-import','Import JSON','','button secondary')+actionHTML('role-new','+ Add role','','button primary')+(state.roles.length?actionHTML('script-export','Export JSON','','button ghost'):'')+'</div></div><div class="library-body">'+(state.script?'<div class="import-status"><strong>'+e(state.script.name)+'</strong><span class="caption">'+(state.script.author?e(state.script.author)+' · ':'')+state.roles.length+' roles in library</span></div>':'')+(pending?'<div class="import-warning"><strong>'+pending+' unresolved role ID(s)</strong><p>These identifiers need their user-provided role definitions. Import the script again with a complete catalog, or edit the pending cards manually. Pending roles cannot be assigned.</p></div>':'')+'<div class="role-grid">'+(state.roles.length?state.roles.map(r=>'<article class="role-card '+(r.unresolved?'unresolved':'')+'"><div class="role-card-head"><span class="role-emblem">◇</span><span class="caption">'+e(r.group)+'</span></div><h3>'+e(r.name)+'</h3><p>'+e(r.unresolved?'Role definition missing.':r.description||'No description')+'</p><div class="role-card-foot"><span class="caption">'+(r.unresolved?'Needs details':'First '+(r.nightOrder||'—')+' · Later '+(r.otherNight??r.nightOrder??'—'))+'</span><button data-action="role-edit" data-id="'+e(r.id)+'" class="text-button">'+(r.unresolved?'Resolve':'Edit')+'</button></div></article>').join(''):'<div class="empty"><strong>Your library is empty.</strong><p>Import a JSON script or add custom role cards manually.</p></div>')+'</div></div></section></div>';
+ return '<div class="workspace-content"><section class="panel library-panel"><div class="panel-heading"><div><span class="eyebrow">YOUR CUSTOM SCRIPT</span><h2>Role library <span class="count muted">'+state.roles.length+'</span></h2></div><div class="library-actions">'+actionHTML('pool-open','Build role pool','','button secondary')+actionHTML('script-import','Import JSON','','button secondary')+actionHTML('role-new','+ Add role','','button primary')+(state.roles.length?actionHTML('script-export','Export JSON','','button ghost'):'')+'</div></div><div class="library-body">'+(state.script?'<div class="import-status"><strong>'+e(state.script.name)+'</strong><span class="caption">'+(state.script.author?e(state.script.author)+' · ':'')+state.roles.length+' roles in library</span></div>':'')+(pending?'<div class="import-warning"><strong>'+pending+' unresolved role ID(s)</strong><p>These identifiers need their user-provided role definitions. Import the script again with a complete catalog, or edit the pending cards manually. Pending roles cannot be assigned.</p></div>':'')+'<div class="role-grid">'+(state.roles.length?state.roles.map(r=>'<article class="role-card '+(r.unresolved?'unresolved':'')+'"><div class="role-card-head"><span class="role-emblem">◇</span><span class="caption">'+e(r.group)+'</span></div><h3>'+e(r.name)+'</h3><p>'+e(r.unresolved?'Role definition missing.':r.description||'No description')+'</p><div class="role-card-foot"><span class="caption">'+(r.unresolved?'Needs details':'First '+(r.nightOrder||'—')+' · Later '+(r.otherNight??r.nightOrder??'—'))+'</span><button data-action="role-edit" data-id="'+e(r.id)+'" class="text-button">'+(r.unresolved?'Resolve':'Edit')+'</button></div></article>').join(''):'<div class="empty"><strong>Your library is empty.</strong><p>Import a JSON script or add custom role cards manually.</p></div>')+'</div></div></section></div>';
+}
+function readyPoolRoles(){return state.roles.filter(r=>!r.unresolved)}
+function poolGroups(){return [...new Set(readyPoolRoles().map(r=>r.group))].sort((a,b)=>a.localeCompare(b))}
+function poolCount(id){return poolDraft.filter(x=>x===id).length}
+function poolGroupCount(group){return poolDraft.filter(id=>state.roles.find(r=>r.id===id)?.group===group).length}
+function poolMatches(){return [...poolTargets].every(([group,count])=>poolGroupCount(group)===count)}
+function poolRoleRows(){
+ const query=poolQuery.toLowerCase().trim();
+ const roles=readyPoolRoles().filter(r=>(!poolGroup||r.group===poolGroup)&&(!query||(r.name+' '+r.group).toLowerCase().includes(query))).sort((a,b)=>a.group.localeCompare(b.group)||a.name.localeCompare(b.name));
+ return roles.length?roles.map(r=>{
+  const count=poolCount(r.id),full=poolDraft.length>=state.players.length,disabled=full||(!poolDuplicates&&count>0);
+  return '<div class="pool-card '+(count?'picked':'')+'"><div class="pool-card-info"><small>'+e(r.group)+'</small><strong>'+e(r.name)+'</strong><p>'+e(r.description||'No description')+'</p></div><div class="pool-stepper">'+actionHTML('pool-less','−','data-id="'+e(r.id)+'" aria-label="Remove '+e(r.name)+'" '+(!count?'disabled':''),'icon-button')+'<b>'+count+'</b>'+actionHTML('pool-more','+','data-id="'+e(r.id)+'" aria-label="Select '+e(r.name)+'" '+(disabled?'disabled':''),'icon-button')+'</div></div>';
+ }).join(''):'<div class="empty">No matching complete roles. Import or resolve role definitions in the Role library.</div>';
+}
+function rolePool(){
+ const n=state.players.length, groups=poolGroups(),ready=readyPoolRoles(),pending=state.roles.length-ready.length;
+ poolDraft=poolDraft.filter(rid=>ready.some(r=>r.id===rid));
+ for(const g of poolTargets.keys())if(!groups.includes(g))poolTargets.delete(g);
+ const valid=state.phase==='setup'&&n>0&&poolDraft.length===n&&poolMatches(),fullTargets=poolTargets.size>0&&[...poolTargets.values()].reduce((a,b)=>a+b,0)===n;
+ return '<div class="workspace-content"><section class="panel pool-panel"><div class="panel-heading"><div><h2>Build role pool</h2><p class="caption">Choose roles for the '+n+' seated players. Assignments stay hidden until you reveal them.</p></div><div class="pool-total"><strong>'+poolDraft.length+' / '+n+'</strong><span>SELECTED</span></div></div><div class="pool-workspace"><aside class="pool-summary"><h3>Composition</h3><p class="caption">Set optional category targets for your custom session.</p>'+groups.map(g=>'<div class="pool-category"><div><strong>'+e(g)+'</strong><small>'+poolGroupCount(g)+' selected</small></div><input class="pool-target" data-group="'+e(g)+'" type="number" min="0" max="'+n+'" placeholder="—" aria-label="'+e(g)+' target" value="'+(poolTargets.has(g)?poolTargets.get(g):'')+'"></div>').join('')+'<div class="pool-summary-actions">'+actionHTML('pool-auto','Fill from targets',(fullTargets&&state.phase==='setup'?'':'disabled'),'button secondary')+actionHTML('pool-clear-targets','Clear targets','','button ghost')+'</div><label class="pool-check"><input type="checkbox" id="pool-duplicates" '+(poolDuplicates?'checked':'')+'> Allow duplicate roles</label><p class="caption">'+(pending?pending+' unresolved role IDs are excluded. ':'')+'Targets are assigned by the Storyteller, not calculated from a specific game.</p></aside><div class="pool-main"><div class="pool-filter"><input id="pool-search" placeholder="Search roles…" aria-label="Search roles" value="'+e(poolQuery)+'"><select id="pool-group" aria-label="Filter category"><option value="">All categories</option>'+groups.map(g=>'<option value="'+e(g)+'" '+(poolGroup===g?'selected':'')+'>'+e(g)+'</option>').join('')+'</select></div><div class="pool-list" id="pool-list">'+poolRoleRows()+'</div></div></div><div class="pool-footer"><div><strong>'+poolDraft.length+' selected · '+Math.max(0,n-poolDraft.length)+' remaining</strong><p class="caption">'+(state.phase!=='setup'?'Return to setup before assigning.':!poolMatches()?'Selected roles do not yet match your category targets.':poolDraft.length>n?'Remove extra selections.':'Ready when every seat has a role.')+'</p></div><div class="pool-footer-actions">'+actionHTML('pool-current','Load current','','button ghost')+actionHTML('pool-clear','Clear pool','','button ghost')+actionHTML('pool-assign','Assign '+n+' randomly',valid?'':'disabled','button primary')+'</div></div></section></div>';
+}
+function poolFill(){
+ const n=state.players.length,roles=readyPoolRoles(),total=[...poolTargets.values()].reduce((a,b)=>a+b,0);
+ if(total!==n||n===0)throw new Error('Category targets must total the number of seats');
+ const next=[];
+ for(const [group,count] of poolTargets){
+  const available=roles.filter(r=>r.group===group).map(r=>r.id);
+  if(count&&(!available.length||(!poolDuplicates&&count>available.length)))throw new Error('Not enough distinct roles in '+group);
+  for(let i=0;i<count;i++){
+   const index=Math.floor(crypto.getRandomValues(new Uint32Array(1))[0]/4294967296*available.length);
+   next.push(available[index]);if(!poolDuplicates)available.splice(index,1);
+  }
+ }
+ poolDraft=next;render();
+}
+function beginPoolAssignment(){
+ if(state.phase!=='setup'||!state.players.length||poolDraft.length!==state.players.length||!poolMatches())throw new Error('Complete the pool and category targets first');
+ poolPending={type:'pool-assign',roleIds:[...poolDraft],seatIds:state.players.map(p=>p.id),allowDuplicates:poolDuplicates,targets:[...poolTargets].map(([group,count])=>({group,count}))};
+ confirmAction('Assign roles randomly?','This replaces current role assignments for all '+state.players.length+' seats. Roles remain private until you choose to reveal them.','pool-confirm');
 }
 function showImport(){
  modal('Import role script','<form data-form="script-import"><p class="caption">Upload or paste a script JSON array. Full role records are ready to assign; ID-only entries need a matching catalog or manual details. Import merges into your library without deleting or overwriting complete roles.</p><label for="script-file">Script JSON file</label><input id="script-file" name="scriptFile" type="file" accept=".json,application/json"><label for="script-text">Or paste script JSON</label><textarea id="script-text" name="scriptText" rows="5" placeholder="[ ... ]"></textarea><label for="catalog-file">Role catalog JSON (optional)</label><input id="catalog-file" name="catalogFile" type="file" accept=".json,application/json"><label for="catalog-text">Or paste catalog JSON</label><textarea id="catalog-text" name="catalogText" rows="3" placeholder="[ ... ]"></textarea><p class="caption">Use definitions you own or are allowed to use. Only roles referenced by the script are imported. No external role database or image URLs are fetched.</p><button class="button primary" type="submit">Import roles</button></form>');
@@ -109,12 +149,12 @@ function nightLedger(){
 }
 function logView(){return '<div class="workspace-content"><section class="panel library-panel"><div class="panel-heading"><div><span class="eyebrow">PUBLIC ACTIVITY</span><h2>Session log</h2></div></div><div class="library-body">'+(state.log.length?state.log.map(x=>'<div class="log-row"><span class="log-dot"></span><span>'+e(x.text)+'</span><time>'+e(new Date(x.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))+'</time></div>').join(''):'<div class="empty">No activity yet.</div>')+'</div></section></div>'}
 function hostControls(){
- return '<div class="toolbar"><div class="tabs">'+[['town','Town'],['roles','Role library'],['night','Night ledger'],['log','Session log']].map(([k,v])=>'<button class="tab '+(tab===k?'active':'')+'" data-action="tab" data-tab="'+k+'">'+v+'</button>').join('')+'</div><div class="toolbar-actions"><button class="button ghost" data-action="copy-public">OBS view ⎘</button><button class="button ghost" data-action="tools">Session tools ···</button>'+actionHTML('phase',state.phase==='night'?'Begin day ☼':'Begin night ☾','data-phase="'+(state.phase==='night'?'day':'night')+'"','button primary')+'</div></div>';
+ return '<div class="toolbar"><div class="tabs">'+[['town','Town'],['roles','Role library'],['pool','Role pool'],['night','Night ledger'],['log','Session log']].map(([k,v])=>'<button class="tab '+(tab===k?'active':'')+'" data-action="tab" data-tab="'+k+'">'+v+'</button>').join('')+'</div><div class="toolbar-actions"><button class="button ghost" data-action="copy-public">OBS view ⎘</button><button class="button ghost" data-action="tools">Session tools ···</button>'+actionHTML('phase',state.phase==='night'?'Begin day ☼':'Begin night ☾','data-phase="'+(state.phase==='night'?'day':'night')+'"','button primary')+'</div></div>';
 }
 function render(){
  if(!state){landing();return;}
  if(!state.players.some(p=>p.id===selected))selected=state.self?.id||state.players[0]?.id||'';
- const host=me(),main=tab==='roles'&&host?roleLibrary():tab==='night'&&host?nightLedger():tab==='log'?logView():null;
+ const host=me(),main=tab==='roles'&&host?roleLibrary():tab==='pool'&&host?rolePool():tab==='night'&&host?nightLedger():tab==='log'?logView():null;
  app.innerHTML=nav()+(host?hostControls():'<div class="toolbar public-toolbar"><div class="tabs"><button class="tab '+(tab==='town'?'active':'')+'" data-action="tab" data-tab="town">Town</button><button class="tab '+(tab==='log'?'active':'')+'" data-action="tab" data-tab="log">Session log</button></div><span class="caption">'+(player()?'Private player session':'Spectator')+'</span></div>')+(main||'<main class="workspace '+(mode==='public'?'obs-view':'')+'">'+roster()+'<div class="main-column">'+town()+vote()+'</div>'+(host?playerDetail():myDetail())+'</main>')+'<footer class="room-footer">MALVIDRA · Independent companion, not affiliated with the original game publisher.</footer>';
 }
 function modal(title,body){dialog.innerHTML='<div class="modal-head"><h2>'+e(title)+'</h2><button class="icon-button" data-action="close-dialog" aria-label="Close">×</button></div><div class="modal-body">'+body+'</div>';dialog.showModal();}
@@ -125,7 +165,7 @@ function showForm(kind,p){
 function confirmAction(title,description,action,attrs=''){modal(title,'<p>'+e(description)+'</p><div class="inline-row">'+actionHTML('close-dialog','Cancel')+actionHTML(action,'Confirm',attrs,'button danger')+'</div>')}
 async function enter(c,view=''){
  c=c.trim().toUpperCase();if(!roomPattern.test(c))throw new Error('Enter a valid 10-character room code');
- room=c;mode=view==='public'?'public':'room';session=mode==='public'?'':getToken(c);tab='town';
+ poolDraft=[];poolTargets=new Map();poolDuplicates=false;poolGroup='';poolQuery='';poolPending=null;room=c;mode=view==='public'?'public':'room';session=mode==='public'?'':getToken(c);tab='town';
  const recovery=mode==='public'?'':new URLSearchParams(location.hash.slice(1)).get('host');if(/^[a-f0-9]{64}$/.test(recovery||''))session=recovery;
  const u=new URL(location.href);u.searchParams.set('room',c);if(view==='public')u.searchParams.set('view','public');else u.searchParams.delete('view');history.replaceState({},'',u);
  state=await api('rooms/'+room+'/state');
@@ -156,6 +196,15 @@ document.addEventListener('click',async ev=>{
   if(a==='copy-invite')return await copy(codeLink()+'#invite='+find(pid).invite);
   if(a==='add-player')return showForm('add');
   if(a==='rename')return showForm('rename',find(pid));
+  if(a==='pool-open'){tab='pool';render();return}
+  if(a==='pool-more'){if(poolDraft.length<state.players.length&&(poolDuplicates||!poolCount(pid))&&readyPoolRoles().some(r=>r.id===pid))poolDraft.push(pid);render();return}
+  if(a==='pool-less'){const index=poolDraft.indexOf(pid);if(index>=0)poolDraft.splice(index,1);render();return}
+  if(a==='pool-clear'){poolDraft=[];render();return}
+  if(a==='pool-clear-targets'){poolTargets.clear();render();return}
+  if(a==='pool-current'){poolDraft=state.players.map(p=>p.roleId).filter(rid=>readyPoolRoles().some(r=>r.id===rid));poolDuplicates=new Set(poolDraft).size!==poolDraft.length;render();return}
+  if(a==='pool-auto'){poolFill();return}
+  if(a==='pool-assign'){beginPoolAssignment();return}
+  if(a==='pool-confirm'){if(!poolPending)return;const payload=poolPending;poolPending=null;await act(payload);if(dialog.open)dialog.close();tab='town';render();toast('Roles assigned privately');return}
   if(a==='script-import')return showImport();
   if(a==='script-export')return exportScript();
   if(a==='role-new')return showForm('role');
@@ -177,6 +226,18 @@ document.addEventListener('click',async ev=>{
   };
   if(actions[a]){await act(actions[a]);if(dialog.open)dialog.close();}
  }catch(err){toast(err.message,true);}
+});
+document.addEventListener('input',ev=>{
+ if(ev.target.id==='pool-search'){poolQuery=ev.target.value;const list=$('#pool-list');if(list)list.innerHTML=poolRoleRows();}
+});
+document.addEventListener('change',ev=>{
+ const input=ev.target;
+ if(input.id==='pool-group'){poolGroup=input.value;const list=$('#pool-list');if(list)list.innerHTML=poolRoleRows();}
+ if(input.id==='pool-duplicates'){poolDuplicates=input.checked;if(!poolDuplicates)poolDraft=[...new Set(poolDraft)];render();}
+ if(input.classList.contains('pool-target')){
+  if(input.value==='')poolTargets.delete(input.dataset.group);else poolTargets.set(input.dataset.group,Math.max(0,Math.min(state.players.length,Math.floor(Number(input.value)||0))));
+  render();
+ }
 });
 document.addEventListener('submit',async ev=>{
  const form=ev.target.closest('[data-form]');if(!form)return;ev.preventDefault();

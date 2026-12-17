@@ -24,3 +24,34 @@ input[type=file]{font-size:12px;padding:8px;max-width:100%}
 input[type=file]::file-selector-button{background:#293d30;border:1px solid #52654e;border-radius:5px;padding:7px;color:#e7d7b4;margin-right:9px;cursor:pointer}
 .night-instruction{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:600px){.library-panel .panel-heading{align-items:flex-start;flex-wrap:wrap}.library-actions{justify-content:flex-start}.library-actions .button{font-size:11px}}
+
+/* Role pool: a responsive selection board, independent of seat assignments */
+.pool-panel .panel-heading{gap:16px}
+.pool-total{display:grid;justify-items:end;gap:4px;color:#d9c499;white-space:nowrap}
+.pool-total strong{font-size:30px;line-height:1;font-variant-numeric:tabular-nums}
+.pool-total span{font-size:10px;letter-spacing:.09em;color:var(--muted)}
+.pool-workspace{display:grid;grid-template-columns:minmax(210px,280px) minmax(0,1fr);min-height:400px}
+.pool-summary{padding:18px;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:12px;background:#15241c}
+.pool-category{display:flex;gap:12px;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding:8px 0}
+.pool-category div{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.pool-category small{font-size:11px;color:var(--muted)}
+.pool-category input{width:68px;text-align:center;flex:none}
+.pool-summary-actions{display:grid;gap:8px}
+.pool-check{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+.pool-check input{width:auto;accent-color:#c7ab78}
+.pool-main{padding:18px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.pool-filter{display:flex;gap:10px;align-items:center}
+.pool-filter input{flex:1;min-width:0}.pool-filter select{width:180px}
+.pool-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:10px;align-content:start;max-height:64vh;overflow:auto;padding:2px}
+.pool-card{border:1px solid var(--border);background:#192a21;border-radius:9px;padding:12px;display:flex;align-items:center;gap:10px;justify-content:space-between;min-height:108px}
+.pool-card.picked{border-color:#b69a65;background:#2c3728;box-shadow:inset 3px 0 #c8a96a}
+.pool-card-info{display:grid;gap:4px;min-width:0;flex:1}
+.pool-card-info small{font-size:10px;color:#acb9a4;letter-spacing:.04em}
+.pool-card-info strong{font-size:15px;overflow-wrap:anywhere;color:#e6d6b7}
+.pool-card-info p{font-size:11px;color:#bfccb9;line-height:1.4;margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.pool-stepper{display:flex;align-items:center;gap:5px;flex:none}
+.pool-stepper .icon-button{width:29px;height:29px;font-size:16px}
+.pool-stepper b{min-width:14px;text-align:center;font-variant-numeric:tabular-nums}
+.pool-footer{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;border-top:1px solid var(--border);padding:16px 18px}
+.pool-footer-actions{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:740px){.pool-workspace{grid-template-columns:1fr}.pool-summary{border-right:0;border-bottom:1px solid var(--border)}.pool-list{max-height:62vh;grid-template-columns:1fr}.pool-filter select{width:42%}.pool-footer-actions{width:100%}.pool-footer-actions .primary{flex:1}.pool-card{min-height:80px}}

@@ -108,3 +108,29 @@ test('script import resolves user-provided catalog entries, preserves private in
  await act({type:'reset'});
  assert.equal((await req(p+'state','GET',undefined,token)).data.roles.length,2);
 });
+
+test('role pool assigns exactly the selected distribution privately and rejects invalid pools',async()=>{
+ const {req}=setup(),{code,token}=(await req('rooms','POST',{})).data,p='rooms/'+code+'/';
+ const a=(await req(p+'join','POST',{name:'A'})).data,b=(await req(p+'join','POST',{name:'B'})).data;
+ const act=data=>req(p+'action','POST',data,token);
+ const s=await act({type:'role-import',script:[{id:'sun',name:'Sun',team:'Light',ability:'Original one'},{id:'moon',name:'Moon',team:'Shadow',ability:'Original two'},'pending']});
+ const [sun,moon,pending]=s.data.roles,seatIds=s.data.players.map(x=>x.id);
+ const payload={type:'pool-assign',roleIds:[sun.id,moon.id],seatIds,allowDuplicates:false,targets:[{group:'Light',count:1},{group:'Shadow',count:1}]};
+ assert.equal((await req(p+'action','POST',payload,a.token)).status,403);
+ assert.equal((await act({...payload,roleIds:[sun.id]})).status,400);
+ assert.equal((await act({...payload,roleIds:[sun.id,pending.id]})).status,400);
+ assert.equal((await act({...payload,roleIds:[sun.id,sun.id],targets:[]})).status,400);
+ assert.equal((await act({...payload,targets:[{group:'Light',count:2}]})).status,400);
+ assert.equal((await act({...payload,seatIds:[seatIds[0],'stale']})).status,409);
+ const assigned=await act(payload);
+ assert.equal(assigned.status,200);assert.deepEqual(assigned.data.players.map(x=>x.roleId).sort(),[sun.id,moon.id].sort());
+ assert.ok(assigned.data.players.every(x=>!x.roleRevealed));
+ assert.equal((await req(p+'state','GET',undefined,a.token)).data.self.role,null);
+ assert.equal((await req(p+'state','GET',undefined,b.token)).data.self.role,null);
+ await act({type:'reveal-all',reveal:true});
+ assert.ok((await req(p+'state','GET',undefined,a.token)).data.self.role);
+ const duplicates=await act({...payload,allowDuplicates:true,roleIds:[sun.id,sun.id],targets:[{group:'Light',count:2}]});
+ assert.equal(duplicates.status,200);assert.ok(duplicates.data.players.every(x=>x.roleId===sun.id&&!x.roleRevealed));
+ await act({type:'phase',phase:'night'});
+ assert.equal((await act(payload)).status,400);
+});
