@@ -1,0 +1,184 @@
+const $=s=>document.querySelector(s),app=$('#app'),dialog=$('#dialog');
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const e=esc, roomPattern=/^[A-Z2-9]{10}$/, getParams=()=>new URL(location.href);
+let room='',session='',mode='home',state=null,selected='',tab='town',busy=false,online=true,polling=false;
+const reminders=['Drunk','Poisoned','Red herring','Protected','Ability used','Reminder'];
+const svgIcon=(name)=>({moon:'☾',sun:'☼',setup:'◇',ended:'✦'}[name]||'◇');
+const phaseLabel=s=>s.phase==='setup'?'Preparing the town':s.phase==='ended'?'Session ended':(s.phase==='night'?'Night ':'Day ')+Math.max(1,s.round);
+const me=()=>state?.viewer==='host',player=()=>state?.viewer==='player';
+const codeLink=()=>location.origin+'/?room='+room;
+const viewLink=()=>codeLink()+'&view=public';
+const getToken=c=>{try{return localStorage.getItem('mg:session:'+c)||'';}catch{return ''}};
+function storeToken(c,t){try{localStorage.setItem('mg:session:'+c,t);localStorage.setItem('mg:last',c)}catch{}}
+function erase(c){try{localStorage.removeItem('mg:session:'+c)}catch{}}
+function toast(msg,bad=false){const t=$('#toast');t.textContent=msg;t.className=bad?'show error':'show';clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.className='',3600)}
+async function api(path,method='GET',data=null,auth=true){
+ const res=await fetch('/api/'+path,{method,headers:{...(data!==null?{'Content-Type':'application/json'}:{}),...(auth&&session?{Authorization:'Bearer '+session}:{})},...(data!==null?{body:JSON.stringify(data)}:{})});
+ const b=await res.json();if(!res.ok)throw new Error(b.error||'Request failed');return b;
+}
+function actionHTML(action,label,attrs='',className='button ghost'){
+ return '<button type="button" class="'+className+'" data-action="'+action+'" '+attrs+'>'+label+'</button>';
+}
+function logo(){return '<a class="brand" href="/" aria-label="Malvidra Grimoire home"><img src="/icon.svg" alt=""><span><small>MALVIDRA</small><strong>Grimoire</strong></span></a>'}
+function roleOf(p){return state.roles?.find(r=>r.id===p.roleId)}
+function initials(name){return name.split(/\s+/).slice(0,2).map(x=>x[0]?.toUpperCase()).join('')}
+function phasePill(){return '<span class="phase-pill '+e(state.phase)+'"><span>'+svgIcon(state.phase)+'</span> '+e(phaseLabel(state))+'</span>'}
+function nav(){
+ return '<header class="header">'+logo()+'<div class="header-room"><span class="room-title">'+e(state.title)+'</span><button class="code" data-action="copy-room" title="Copy join link">'+e(room)+' <span>⎘</span></button></div><div class="header-right"><span class="sync '+(online?'':'offline')+'"><i></i><span>'+(online?'Synced':'Reconnecting')+'</span></span>'+phasePill()+'<button class="icon-button" data-action="home" title="Home" aria-label="Home">⌂</button></div></header>';
+}
+function landing(){
+ let last='';try{last=localStorage.getItem('mg:last')||''}catch{}
+ app.innerHTML='<main class="landing"><div class="landing-header">'+logo()+'<span class="caption">Storyteller companion</span></div><div class="hero"><div class="hero-copy"><p class="eyebrow">THE TOWN AWAITS</p><h1>Every secret<br>has a <em>seat.</em></h1><p>Manage your table, keep private roles and reminders, and bring every player into the town from their phone.</p><div class="hero-seal"><div class="seal-eye"><img src="/icon.svg" alt=""></div><span>Private sessions · Shared town · Your own role library</span></div></div><div class="entry"><div class="entry-section"><h2>New town</h2><p>Open a private Storyteller grimoire.</p><form data-form="create"><label for="title">Town name</label><input id="title" name="title" placeholder="Malvidra Town" maxlength="60"><button class="button primary" type="submit">Create town <span>→</span></button></form></div><div class="entry-divider"><span>or join a session</span></div><form data-form="enter"><label for="code">Room code</label><input id="code" name="code" placeholder="ROOM CODE" maxlength="10" required autocomplete="off" class="code-input"><button class="button secondary" type="submit">Enter town <span>→</span></button></form>'+(roomPattern.test(last)?actionHTML('resume','Resume last room →','data-room="'+e(last)+'"','button ghost resume'):'')+'</div></div><footer class="landing-footer">Malvidra Grimoire is an independent, unofficial tabletop session companion.</footer></main>';
+}
+function roster(){
+ return '<section class="panel roster"><div class="panel-heading"><div><span class="eyebrow">THE TOWN</span><h2>Seats <span class="muted count">'+state.players.length+'</span></h2></div>'+(me()?actionHTML('add-player','+','aria-label="Add player"','icon-button add'):'')+'</div><div class="roster-list">'+(state.players.length?state.players.map((p,i)=>{
+ const r=me()?roleOf(p):null;
+ return '<button class="seat-row '+(p.id===selected?'selected ':'')+(!p.alive?'dead':'')+'" data-action="select" data-id="'+p.id+'"><span class="seat-num">'+String(i+1).padStart(2,'0')+'</span><span class="roster-avatar">'+e(initials(p.name))+'</span><span class="seat-copy"><strong>'+e(p.name)+'</strong><small>'+e(r?.name||(p.alive?'Alive':'Dead'))+(me()&&p.tags.length?' · '+p.tags.length+' reminder(s)':'')+'</small></span><i class="alive-dot '+(!p.alive?'dead':'')+'"></i></button>';
+ }).join(''):'<div class="empty small">No seats yet. '+(me()?'Add a player or share the join link.':'Waiting for players.')+'</div>')+'</div>'+(me()?'<div class="roster-footer"><button class="button secondary" data-action="copy-room">Invite players <span>⎘</span></button><button class="text-button" data-action="lock">'+(state.joinOpen?'Close public joining':'Open public joining')+'</button></div>':'')+'</section>';
+}
+function town(){
+ const n=state.players.length,alive=state.players.filter(p=>p.alive).length;
+ const nodes=state.players.map((p,i)=>{
+  const ang=-Math.PI/2+2*Math.PI*i/n, x=50+37*Math.cos(ang),y=50+35*Math.sin(ang),r=me()?roleOf(p):null;
+  return '<button class="town-seat '+(!p.alive?'dead ':'')+(p.id===selected?'selected ':'')+(state.self?.id===p.id?'your-seat ':'')+'" style="--x:'+x.toFixed(3)+'%;--y:'+y.toFixed(3)+'%" data-action="select" data-id="'+p.id+'"><span class="token"><span class="token-idx">'+(i+1)+'</span>'+e(initials(p.name))+(me()&&p.tags.length?'<small class="token-reminder">'+p.tags.length+'</small>':'')+'</span><strong>'+e(p.name)+'</strong>'+(r?'<small class="role-label">'+e(r.name)+'</small>':'')+'</button>';
+ }).join('');
+ return '<section class="panel town-panel"><div class="panel-heading"><div><span class="eyebrow">SEATING CHART</span><h2>Town circle</h2></div><span class="caption">'+alive+' alive / '+n+' seated</span></div><div class="town-map '+(n>12?'dense':'')+'"><div class="ring ring-outer"></div><div class="ring ring-inner"></div><div class="town-center"><span class="center-sigil">'+svgIcon(state.phase)+'</span><strong>'+e(phaseLabel(state))+'</strong><small>'+alive+' living</small></div>'+nodes+(!n?'<p class="town-empty">Invite your first player to begin.</p>':'')+'</div><div class="town-footer"><span><i class="legend-dot"></i> Alive</span><span><i class="legend-dot inactive"></i> Dead</span>'+(me()?'<span class="private-note">✦ Private storyteller view</span>':'<span class="private-note">Public seating only</span>')+'</div></section>';
+}
+function playerDetail(){
+ const p=state.players.find(p=>p.id===selected);
+ if(!p)return '<section class="panel detail"><div class="panel-heading"><h2>Seat details</h2></div><div class="empty">Select a seat to assign roles, reminders and private notes.</div></section>';
+ const r=roleOf(p);
+ return '<section class="panel detail"><div class="panel-heading"><div><span class="eyebrow">PRIVATE · STORYTELLER</span><h2>'+e(p.name)+'</h2></div><span class="status '+(p.alive?'alive':'dead')+'">'+(p.alive?'Alive':'Dead')+'</span></div><div class="detail-body"><div class="inline-row">'+actionHTML('alive',p.alive?'Mark dead':'Revive','data-id="'+p.id+'"')+actionHTML('rename','Rename','data-id="'+p.id+'"')+'</div><div class="section-label">Secret role</div><form data-form="assign" data-id="'+p.id+'"><select name="roleId" aria-label="Secret role"><option value="">Unassigned</option>'+state.roles.map(x=>'<option value="'+x.id+'" '+(p.roleId===x.id?'selected':'')+'>'+e(x.name)+' · '+e(x.group)+'</option>').join('')+'</select><button class="button secondary" type="submit">Assign</button></form>'+(r?'<div class="role-description"><small>'+e(r.group)+'</small><strong>'+e(r.name)+'</strong><p>'+e(r.description||'No role description.')+'</p></div>':'<p class="caption sub">Add custom roles in the Role library.</p>')+actionHTML('reveal',p.roleRevealed?'Hide role from player':'Send / reveal role','data-id="'+p.id+'"','button '+(p.roleRevealed?'ghost':'primary'))+'<div class="section-label">Reminders <span class="caption">Private</span></div><div class="tags">'+[...new Set([...reminders,...p.tags])].map(t=>'<button class="tag '+(p.tags.includes(t)?'active':'')+'" data-action="tag" data-id="'+p.id+'" data-tag="'+e(t)+'">'+e(t)+'</button>').join('')+'</div><form data-form="tag" data-id="'+p.id+'" class="inline-form"><input name="tag" placeholder="Custom reminder" maxlength="35" required><button class="button secondary" type="submit">+</button></form><form data-form="notes" data-id="'+p.id+'"><label>Private notes</label><textarea name="notes" rows="3" maxlength="2400" placeholder="Only you can see this.">'+e(p.notes)+'</textarea><button class="button secondary" type="submit">Save notes</button></form><form data-form="message" data-id="'+p.id+'"><label>Message to player</label><textarea name="message" rows="2" maxlength="1600" placeholder="Visible only to this player.">'+e(p.message)+'</textarea><button class="button secondary" type="submit">Send message</button></form><div class="section-label">Seat management</div><div class="inline-row">'+actionHTML('move','← Seat','data-id="'+p.id+'" data-delta="-1"')+actionHTML('move','Seat →','data-id="'+p.id+'" data-delta="1"')+'</div>'+(!p.connected&&p.invite?actionHTML('copy-invite','Copy personal invite','data-id="'+p.id+'"','button secondary'):actionHTML('reset-invite','Reissue player invite','data-id="'+p.id+'"','button ghost'))+actionHTML('remove','Remove seat','data-id="'+p.id+'"','button danger-outline')+'</div></section>';
+}
+function myDetail(){
+ if(player()){
+  const x=state.self;
+  return '<section class="panel detail player-detail"><div class="panel-heading"><div><span class="eyebrow">YOUR PRIVATE VIEW</span><h2>'+e(x.name)+'</h2></div><span class="status alive">Player</span></div><div class="detail-body">'+(x.role?'<div class="personal-role"><span class="eyebrow">'+e(x.role.group)+'</span><h2>'+e(x.role.name)+'</h2><p>'+e(x.role.description||'No description provided.')+'</p></div>':'<div class="empty locked"><span>◇</span><strong>Awaiting your role</strong><p>The storyteller will reveal it privately here.</p></div>')+(x.message?'<div class="message"><span class="section-label">Storyteller message</span><p>'+e(x.message)+'</p></div>':'')+'<p class="caption">Your role and messages are only visible to you and the storyteller.</p></div></section>';
+ }
+ return '<section class="panel detail"><div class="panel-heading"><h2>'+ (mode==='public'?'Spectator view':'Join this town')+'</h2></div><div class="detail-body">'+(mode==='public'?'<p class="caption">Only public seats, phase and votes appear here. Safe to capture in OBS.</p>':state.joinOpen||new URLSearchParams(location.hash.slice(1)).get('invite')?'<form data-form="join"><label>Your player name</label><input name="name" maxlength="40" placeholder="Name" '+(new URLSearchParams(location.hash.slice(1)).has('invite')?'':'required')+'><button class="button primary" type="submit">Take a seat</button></form><p class="caption">Your role will arrive here once the storyteller assigns it.</p>':'<p class="caption">The storyteller has closed new seats. Ask for a personal invite.</p>')+'</div></section>';
+}
+function vote(){
+ let n=state.nomination;
+ if(!n&&!me())return '';
+ const by=id=>state.players.find(p=>p.id===id)?.name||'Seat';
+ let h='<section class="panel vote-panel"><div class="panel-heading"><div><span class="eyebrow">PUBLIC</span><h2>Nomination & vote</h2></div>'+(n?'<span class="status '+(n.open?'alive':'dead')+'">'+(n.open?'Open':'Closed')+'</span>':'')+'</div><div class="vote-body">';
+ if(n){
+  const yes=me()?Object.values(n.votes).filter(x=>x==='yes').length:n.yes;
+  const no=me()?Object.values(n.votes).filter(x=>x==='no').length:n.no;
+  h+='<div class="vote-target"><strong>'+e(by(n.nominator))+'</strong> nominated <strong>'+e(by(n.target))+'</strong></div><div class="vote-count"><div><b>'+yes+'</b><span>Yes</span></div><div><b>'+no+'</b><span>No</span></div><div><b>'+Math.max(0,state.players.length-yes-no)+'</b><span>Pending</span></div></div>';
+  if(n.open&&player())h+='<div class="inline-row">'+actionHTML('vote','Yes','data-vote="yes"','button '+(state.self.myVote==='yes'?'primary':'secondary'))+actionHTML('vote','No','data-vote="no"','button '+(state.self.myVote==='no'?'primary':'secondary'))+actionHTML('vote','Clear','data-vote="clear"')+'</div>';
+  if(n.open&&me())h+='<form data-form="proxy" class="inline-form"><select name="playerId" aria-label="Player">'+state.players.map(p=>'<option value="'+p.id+'">'+e(p.name+' '+(n.votes[p.id]?'('+n.votes[p.id]+')':''))+'</option>').join('')+'</select><select name="vote" aria-label="Vote"><option value="yes">Yes</option><option value="no">No</option><option value="clear">Clear</option></select><button class="button secondary" type="submit">Record</button></form>'+actionHTML('close-vote','Close vote','','button primary');
+  if(!n.open&&me())h+=actionHTML('clear-vote','Clear nomination','','button ghost');
+ }else if(me()){
+  const options=state.players.map(p=>'<option value="'+p.id+'">'+e(p.name)+'</option>').join('');
+  h+=state.players.length>=2?'<form data-form="nominate"><label>Nominator</label><select name="nominator" required>'+options+'</select><label>Nominee</label><select name="target" required>'+options+'</select><button class="button secondary" type="submit" '+(state.phase==='day'?'':'disabled')+'>Open nomination</button></form><p class="caption">Storyteller determines eligibility and outcome.</p>':'<p class="caption">Add two or more seats to start nominations.</p>';
+ }
+ return h+'</div></section>';
+}
+function roleLibrary(){
+ return '<div class="workspace-content"><section class="panel library-panel"><div class="panel-heading"><div><span class="eyebrow">YOUR CUSTOM SCRIPT</span><h2>Role library <span class="count muted">'+state.roles.length+'</span></h2></div><button class="button primary" data-action="role-new">+ Add role</button></div><div class="library-body"><p class="caption">Create your own role cards and private descriptions. Nothing here is sent to players until their role is revealed.</p><div class="role-grid">'+(state.roles.length?state.roles.map(r=>'<article class="role-card"><div class="role-card-head"><span class="role-emblem">◇</span><span class="caption">'+e(r.group)+'</span></div><h3>'+e(r.name)+'</h3><p>'+e(r.description||'No description')+'</p><div class="role-card-foot"><span class="caption">'+(r.nightOrder?'Order '+r.nightOrder:'No night order')+'</span><button data-action="role-edit" data-id="'+r.id+'" class="text-button">Edit</button></div></article>').join(''):'<div class="empty"><strong>Your library is empty.</strong><p>Add the roles from your own script, including notes and a custom wake order.</p></div>')+'</div></div></section></div>';
+}
+function nightLedger(){
+ const rows=state.players.filter(p=>p.roleId).map(p=>({p,r:roleOf(p)})).filter(x=>x.r).sort((a,b)=>(a.r.nightOrder||9999)-(b.r.nightOrder||9999));
+ return '<div class="workspace-content"><section class="panel library-panel"><div class="panel-heading"><div><span class="eyebrow">PRIVATE · STORYTELLER</span><h2>Night ledger</h2></div><span class="caption">Custom order</span></div><div class="library-body">'+(rows.length?rows.map(({p,r})=>'<button class="night-row" data-action="select" data-id="'+p.id+'"><span class="order-num">'+(r.nightOrder||'—')+'</span><span><strong>'+e(p.name)+'</strong><small>'+e(r.name)+' · '+e(r.group)+'</small></span><span class="night-tags">'+e(p.tags.join(', ')||'No reminders')+'</span><span>→</span></button>').join(''):'<div class="empty">Assign roles to seats and set role-specific night order in your role library.</div>')+'</div></section></div>';
+}
+function logView(){return '<div class="workspace-content"><section class="panel library-panel"><div class="panel-heading"><div><span class="eyebrow">PUBLIC ACTIVITY</span><h2>Session log</h2></div></div><div class="library-body">'+(state.log.length?state.log.map(x=>'<div class="log-row"><span class="log-dot"></span><span>'+e(x.text)+'</span><time>'+e(new Date(x.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))+'</time></div>').join(''):'<div class="empty">No activity yet.</div>')+'</div></section></div>'}
+function hostControls(){
+ return '<div class="toolbar"><div class="tabs">'+[['town','Town'],['roles','Role library'],['night','Night ledger'],['log','Session log']].map(([k,v])=>'<button class="tab '+(tab===k?'active':'')+'" data-action="tab" data-tab="'+k+'">'+v+'</button>').join('')+'</div><div class="toolbar-actions"><button class="button ghost" data-action="copy-public">OBS view ⎘</button><button class="button ghost" data-action="tools">Session tools ···</button>'+actionHTML('phase',state.phase==='night'?'Begin day ☼':'Begin night ☾','data-phase="'+(state.phase==='night'?'day':'night')+'"','button primary')+'</div></div>';
+}
+function render(){
+ if(!state){landing();return;}
+ if(!state.players.some(p=>p.id===selected))selected=state.self?.id||state.players[0]?.id||'';
+ const host=me(),main=tab==='roles'&&host?roleLibrary():tab==='night'&&host?nightLedger():tab==='log'?logView():null;
+ app.innerHTML=nav()+(host?hostControls():'<div class="toolbar public-toolbar"><div class="tabs"><button class="tab '+(tab==='town'?'active':'')+'" data-action="tab" data-tab="town">Town</button><button class="tab '+(tab==='log'?'active':'')+'" data-action="tab" data-tab="log">Session log</button></div><span class="caption">'+(player()?'Private player session':'Spectator')+'</span></div>')+(main||'<main class="workspace '+(mode==='public'?'obs-view':'')+'">'+roster()+'<div class="main-column">'+town()+vote()+'</div>'+(host?playerDetail():myDetail())+'</main>')+'<footer class="room-footer">MALVIDRA · Independent companion, not affiliated with the original game publisher.</footer>';
+}
+function modal(title,body){dialog.innerHTML='<div class="modal-head"><h2>'+e(title)+'</h2><button class="icon-button" data-action="close-dialog" aria-label="Close">×</button></div><div class="modal-body">'+body+'</div>';dialog.showModal();}
+function showForm(kind,p){
+ if(kind==='role')modal(p?'Edit role':'Add role','<form data-form="role" data-id="'+(p?.id||'')+'"><label>Role name</label><input name="name" value="'+e(p?.name||'')+'" required maxlength="50"><label>Category / team</label><input name="group" value="'+e(p?.group||'')+'" placeholder="Your custom category" maxlength="35"><label>Private description</label><textarea name="description" rows="5" maxlength="1800">'+e(p?.description||'')+'</textarea><label>Night order (0 = none)</label><input name="nightOrder" type="number" min="0" max="999" value="'+(p?.nightOrder||0)+'"><button class="button primary" type="submit">Save role</button>'+(p?actionHTML('role-delete','Delete role','data-id="'+p.id+'"','button danger-outline'):'')+'</form>');
+ else modal(kind==='add'?'Add a seat':'Rename seat','<form data-form="'+kind+'" data-id="'+(p?.id||'')+'"><label>Player name</label><input name="name" required maxlength="40" value="'+e(p?.name||'')+'" placeholder="Player name"><button class="button primary" type="submit">'+(kind==='add'?'Add player':'Save name')+'</button></form>');
+}
+function confirmAction(title,description,action,attrs=''){modal(title,'<p>'+e(description)+'</p><div class="inline-row">'+actionHTML('close-dialog','Cancel')+actionHTML(action,'Confirm',attrs,'button danger')+'</div>')}
+async function enter(c,view=''){
+ c=c.trim().toUpperCase();if(!roomPattern.test(c))throw new Error('Enter a valid 10-character room code');
+ room=c;mode=view==='public'?'public':'room';session=mode==='public'?'':getToken(c);tab='town';
+ const recovery=mode==='public'?'':new URLSearchParams(location.hash.slice(1)).get('host');if(/^[a-f0-9]{64}$/.test(recovery||''))session=recovery;
+ const u=new URL(location.href);u.searchParams.set('room',c);if(view==='public')u.searchParams.set('view','public');else u.searchParams.delete('view');history.replaceState({},'',u);
+ state=await api('rooms/'+room+'/state');
+ if(recovery){if(state.viewer==='host')storeToken(room,session);const safe=new URL(location.href);safe.hash='';history.replaceState({},'',safe);}
+ if(session&&state.viewer==='spectator'){erase(room);session='';}
+ if(!session&&mode!=='public')try{localStorage.setItem('mg:last',room)}catch{}
+ render();
+}
+async function act(payload){
+ if(busy)return;busy=true;
+ try{state=await api('rooms/'+room+'/action','POST',payload);online=true;render();}
+ catch(err){toast(err.message,true);throw err;}finally{busy=false;}
+}
+async function copy(str){try{await navigator.clipboard.writeText(str);toast('Copied to clipboard')}catch{modal('Copy link','<input readonly value="'+e(str)+'">')}}
+function find(id){return state.players.find(p=>p.id===id)}
+document.addEventListener('click',async ev=>{
+ const b=ev.target.closest('[data-action]');if(!b)return;
+ const a=b.dataset.action,pid=b.dataset.id;
+ try{
+  if(a==='home'){location.href='/';return}
+  if(a==='resume')return await enter(b.dataset.room);
+  if(a==='close-dialog'){dialog.close();return}
+  if(a==='select'){selected=pid;tab='town';render();return}
+  if(a==='tab'){tab=b.dataset.tab;render();return}
+  if(a==='copy-room')return await copy(codeLink());
+  if(a==='copy-public')return await copy(viewLink());
+  if(a==='copy-recovery'&&me())return await copy(codeLink()+'#host='+session);
+  if(a==='copy-invite')return await copy(codeLink()+'#invite='+find(pid).invite);
+  if(a==='add-player')return showForm('add');
+  if(a==='rename')return showForm('rename',find(pid));
+  if(a==='role-new')return showForm('role');
+  if(a==='role-edit')return showForm('role',state.roles.find(r=>r.id===pid));
+  if(a==='remove')return confirmAction('Remove seat?','This removes the player and their private role assignment.','remove-confirm','data-id="'+pid+'"');
+  if(a==='reset-invite')return confirmAction('Reissue invite?','The current player session will stop working.','invite-confirm','data-id="'+pid+'"');
+  if(a==='role-delete')return confirmAction('Delete role?','Assigned copies of this role will become unassigned.','role-delete-confirm','data-id="'+pid+'"');
+  if(a==='tools')return modal('Session tools','<div class="tool-list">'+actionHTML('shuffle','Shuffle assigned roles','','button secondary')+actionHTML('reveal-all','Reveal all assigned roles','','button secondary')+actionHTML('hide-all','Hide all player roles','','button ghost')+actionHTML('random-reminder','Random reminder','','button secondary')+actionHTML('copy-recovery','Copy PRIVATE host recovery link','','button ghost')+actionHTML('end-session','End session','','button ghost')+actionHTML('reset','Reset game','','button danger-outline')+'</div><p class="caption">Keep your host recovery link secret. Reset keeps seats and custom role library; clears secret assignments, reminders, notes and votes.</p>');
+  if(a==='shuffle')return confirmAction('Shuffle roles?','Shuffles the already assigned roles and hides every assignment again.','shuffle-confirm');
+  if(a==='reveal-all')return confirmAction('Reveal all roles?','Each player will receive only their assigned role.','reveal-confirm');
+  if(a==='reset')return confirmAction('Reset session?','Player seats survive. All secret roles, messages, reminders, votes and notes will be cleared.','reset-confirm');
+  if(a==='random-reminder')return modal('Random reminder','<form data-form="random"><label>Reminder</label><select name="tag">'+reminders.map(x=>'<option>'+e(x)+'</option>').join('')+'</select><button class="button primary" type="submit">Assign to one living seat</button><p class="caption">This is a manual helper, not a rule-specific selection algorithm.</p></form>');
+  const actions={
+   'lock':{type:'lock',open:!state.joinOpen},'phase':{type:'phase',phase:b.dataset.phase},'alive':{type:'alive',playerId:pid,alive:pid?!find(pid)?.alive:false},
+   'reveal':{type:'reveal',playerId:pid,reveal:pid?!find(pid)?.roleRevealed:false},'tag':{type:'tag',playerId:pid,tag:b.dataset.tag},'move':{type:'move',playerId:pid,delta:Number(b.dataset.delta)},
+   'remove-confirm':{type:'remove',playerId:pid},'invite-confirm':{type:'invite-reset',playerId:pid},'role-delete-confirm':{type:'role-delete',roleId:pid},'shuffle-confirm':{type:'shuffle'},
+   'reveal-confirm':{type:'reveal-all',reveal:true},'hide-all':{type:'reveal-all',reveal:false},'end-session':{type:'phase',phase:'ended'},'reset-confirm':{type:'reset'},
+   'vote':{type:'vote',vote:b.dataset.vote},'close-vote':{type:'vote-close'},'clear-vote':{type:'vote-clear'}
+  };
+  if(actions[a]){await act(actions[a]);if(dialog.open)dialog.close();}
+ }catch(err){toast(err.message,true);}
+});
+document.addEventListener('submit',async ev=>{
+ const form=ev.target.closest('[data-form]');if(!form)return;ev.preventDefault();
+ if(busy)return;
+ const type=form.dataset.form,fields=Object.fromEntries(new FormData(form)),pid=form.dataset.id;
+ try{
+  if(type==='create'){
+   busy=true;const result=await api('rooms','POST',{title:fields.title},false);storeToken(result.code,result.token);await enter(result.code);return;
+  }
+  if(type==='enter')return await enter(fields.code);
+  if(type==='join'){
+   busy=true;const invite=new URLSearchParams(location.hash.slice(1)).get('invite');
+   const result=await api('rooms/'+room+'/join','POST',{name:fields.name,invite},false);
+   storeToken(room,result.token);session=result.token;state=result.state;const u=new URL(location.href);u.hash='';history.replaceState({},'',u);render();return;
+  }
+  const actions={add:{type:'add',name:fields.name},rename:{type:'rename',playerId:pid,name:fields.name},role:{type:'role-save',roleId:pid||null,...fields},assign:{type:'role-assign',playerId:pid,roleId:fields.roleId},tag:{type:'tag',playerId:pid,tag:fields.tag},notes:{type:'notes',playerId:pid,notes:fields.notes},message:{type:'message',playerId:pid,message:fields.message},random:{type:'random-tag',tag:fields.tag},nominate:{type:'nominate',nominator:fields.nominator,target:fields.target},proxy:{type:'vote-proxy',playerId:fields.playerId,vote:fields.vote}};
+  if(actions[type]){await act(actions[type]);if(dialog.open)dialog.close();}
+ }catch(err){toast(err.message,true);}finally{busy=false;}
+});
+async function poll(){
+ if(!room||!state||busy||polling||dialog.open||document.activeElement.matches('input,textarea,select'))return;
+ polling=true;
+ try{
+  const next=await api('rooms/'+room+'/state');
+  const changed=next.revision!==state.revision||next.viewer!==state.viewer||!online;state=next;online=true;
+  if(changed)render();
+ }catch{if(online){online=false;render();}}finally{polling=false}
+}
+setInterval(()=>{if(!document.hidden)poll()},2200);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
+const url=getParams(),initial=url.searchParams.get('room');
+if(initial){landing();enter(initial,url.searchParams.get('view')).catch(err=>{state=null;room='';landing();toast(err.message,true)})}else landing();
