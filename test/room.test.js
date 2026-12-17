@@ -134,3 +134,53 @@ test('role pool assigns exactly the selected distribution privately and rejects 
  await act({type:'phase',phase:'night'});
  assert.equal((await act(payload)).status,400);
 });
+
+test('night checklist and order are private, reset on new nights, and reject stale actions',async()=>{
+ const {req}=setup(),{code,token}=(await req('rooms','POST',{})).data,p='rooms/'+code+'/';
+ const player=(await req(p+'join','POST',{name:'A'})).data,playerId=player.state.self.id;
+ const act=data=>req(p+'action','POST',data,token),host=()=>req(p+'state','GET',undefined,token);
+ const imp=await act({type:'role-import',script:[{id:'a',name:'Aurora',team:'Custom',ability:'Original',firstNightReminder:'First secret',otherNightReminder:'Later secret'},{id:'b',name:'Boreal',team:'Custom',ability:'Original second'}]});
+ const [a,b]=imp.data.roles;
+ assert.equal((await act({type:'night-order-import',order:{firstNight:['missing']}})).status,400);
+ assert.equal((await act({type:'night-order-import',order:{firstNight:['a','a']}})).status,400);
+ const ordered=await act({type:'night-order-import',order:{firstNight:['b','a'],otherNight:['a']}});
+ assert.equal(ordered.status,200);assert.equal(ordered.data.roles[0].nightOrder,2);assert.equal(ordered.data.roles[0].otherNight,1);assert.equal(ordered.data.roles[1].otherNight,0);
+ await act({type:'role-assign',playerId,roleId:a.id});
+ await act({type:'reveal-all',reveal:true});
+ const check={type:'night-check',playerId,roleId:a.id,round:1,done:true};
+ assert.equal((await act(check)).status,409);
+ await act({type:'phase',phase:'night'});
+ assert.equal((await req(p+'action','POST',check,player.token)).status,403);
+ assert.equal((await act({...check,roleId:b.id})).status,409);
+ assert.equal((await act(check)).data.nightChecks.done[playerId],a.id);
+ const pv=(await req(p+'state','GET',undefined,player.token)).data;
+ assert.equal(pv.nightChecks,undefined);assert.equal(pv.nightOrderSummary,undefined);assert.equal(pv.self.role.nightReminder,undefined);
+ assert.equal((await req(p+'state')).data.nightChecks,undefined);
+ assert.equal((await act({...check,done:false})).data.nightChecks.done[playerId],undefined);
+ await act(check);
+ assert.equal((await act({type:'night-order-import',order:{firstNight:['a']}})).status,400);
+ await act({type:'phase',phase:'day'});await act({type:'phase',phase:'night'});
+ assert.deepEqual((await host()).data.nightChecks,{round:2,done:{}});
+ assert.equal((await act(check)).status,409);
+});
+
+test('authorized image URLs import and enrich, remain private until reveal, and reject unsafe schemes',async()=>{
+ const {req}=setup(),{code,token}=(await req('rooms','POST',{})).data,p='rooms/'+code+'/';
+ const user=(await req(p+'join','POST',{name:'A'})).data,playerId=user.state.self.id;
+ const act=data=>req(p+'action','POST',data,token);
+ const role={id:'a',name:'Aurora',team:'Custom',ability:'Original'};
+ let result=await act({type:'role-import',script:[role]});
+ const id=result.data.roles[0].id;
+ const icon='https://assets.example/aurora.png';
+ result=await act({type:'role-import',script:[{...role,image:[icon],firstNightReminder:'Private instruction'}]});
+ assert.equal(result.data.script.enriched,1);assert.equal(result.data.roles[0].icon,icon);
+ assert.equal(result.data.roles[0].nightReminder,'Private instruction');
+ assert.equal((await act({type:'role-save',roleId:id,name:'Aurora',icon:'javascript:alert(1)'})).status,400);
+ assert.equal((await act({type:'role-save',roleId:id,name:'Aurora',icon:'http://assets.example/a.png'})).status,400);
+ assert.equal((await act({type:'role-save',roleId:id,name:'Aurora',icon:'https://user:pass@assets.example/a.png'})).status,400);
+ await act({type:'role-assign',playerId,roleId:id});
+ assert.equal((await req(p+'state','GET',undefined,user.token)).data.self.role,null);
+ await act({type:'reveal-all',reveal:true});
+ assert.equal((await req(p+'state','GET',undefined,user.token)).data.self.role.icon,icon);
+ assert.ok(!JSON.stringify((await req(p+'state')).data).includes(icon));
+});

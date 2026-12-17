@@ -18,13 +18,18 @@ function readEntries(raw,label){
  check(entries.length<=501,label+' contains too many entries');
  return entries;
 }
+// Only direct HTTPS links from user-supplied definitions. No server fetch, scraping or proxy.
+export function imageLink(value){
+ if(typeof value!=='string'||value.length>2048)return '';
+ try{const u=new URL(value.trim());return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}
+}
 function def(x,sid){
  const name=trim(x.name,50),group=groupName(x.team||x.group),description=trim(x.ability??x.description,1800);
  check(name&&group&&(description||typeof x.description==='string'),'Incomplete definition for '+sid+' (name, team and ability required)');
  return {sourceId:sid,name,group,description,unresolved:false,
    nightOrder:number(x.firstNight??x.nightOrder),otherNight:number(x.otherNight??x.nightOrder),
    nightReminder:trim(x.firstNightReminder??x.nightReminder,1800),otherNightReminder:trim(x.otherNightReminder,1800),
-   roleReminders:textList(x.reminders??x.roleReminders),globalReminders:textList(x.remindersGlobal??x.globalReminders)};
+   roleReminders:textList(x.reminders??x.roleReminders),globalReminders:textList(x.remindersGlobal??x.globalReminders),icon:[x.icon,x.imageUrl,...(Array.isArray(x.image)?x.image:[x.image])].map(imageLink).find(Boolean)||''};
 }
 export function parseScript(script,catalog=null){
  const entries=readEntries(script,'Script');

@@ -55,3 +55,31 @@ input[type=file]::file-selector-button{background:#293d30;border:1px solid #5265
 .pool-footer{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;border-top:1px solid var(--border);padding:16px 18px}
 .pool-footer-actions{display:flex;gap:8px;flex-wrap:wrap}
 @media(max-width:740px){.pool-workspace{grid-template-columns:1fr}.pool-summary{border-right:0;border-bottom:1px solid var(--border)}.pool-list{max-height:62vh;grid-template-columns:1fr}.pool-filter select{width:42%}.pool-footer-actions{width:100%}.pool-footer-actions .primary{flex:1}.pool-card{min-height:80px}}
+
+/* Role emblems use original monograms by default; optional direct HTTPS links. */
+.original-emblem{position:relative;display:inline-grid;place-items:center;flex:none;isolation:isolate;border-radius:50%;overflow:hidden;color:#dbcba5;background:radial-gradient(circle,#344b37,#192a21);border:1px solid #8b8059;font-family:var(--serif)}
+.original-emblem img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:inherit;background:#263a2c;z-index:1}
+.emblem-fallback{font-weight:600;line-height:1}
+.role-emblem{width:48px;height:48px;font-size:16px}
+.pool-emblem,.wake-emblem{width:42px;height:42px;font-size:15px}
+.personal-emblem{width:90px;height:90px;font-size:28px;margin:0 auto 12px}
+.seat-emblem{width:100%;height:100%;border:0;font-size:inherit}
+.token-idx,.token-reminder{z-index:2}
+.night-selector{display:flex;align-items:center;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--border);padding-bottom:12px}
+.night-selector .caption{margin-left:auto}
+.night-progress{height:8px;border-radius:10px;background:#101e16;overflow:hidden}
+.night-progress span{display:block;height:100%;background:#b4c89b;transition:width .25s}
+.night-panel h3{font-size:15px;color:#cbb98e;margin:12px 0 0}
+.wake-card{display:flex;gap:16px;align-items:flex-start;padding:16px;border:1px solid var(--border);border-radius:9px;background:#1b2e23}
+.wake-card.complete{border-color:#6c926f;background:#22372a}
+.wake-order{display:flex;flex-direction:column;align-items:center;gap:6px;flex:none;color:#d0b77d;font-variant-numeric:tabular-nums}
+.wake-order>span:first-child{font-size:21px}
+.wake-card-info{flex:1;min-width:0;display:grid;gap:8px}
+.wake-title{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.wake-title strong{font-size:17px;color:#f0dec2}
+.wake-instruction,.wake-card-info details p{font-size:14px;line-height:1.55;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.wake-card-info details,.no-wake{font-size:12px;color:#adbfa9}
+.wake-card-info summary,.no-wake summary{cursor:pointer}
+.wake-reminders{display:flex;gap:5px;flex-wrap:wrap}
+.wake-actions{display:grid;gap:7px;flex:none}
+@media(max-width:600px){.night-panel .panel-heading{flex-wrap:wrap}.wake-card{display:grid;grid-template-columns:42px minmax(0,1fr);gap:10px;padding:12px}.wake-actions{grid-column:2;display:flex;flex-wrap:wrap}.night-selector .caption{width:100%;margin-left:0}.personal-emblem{width:76px;height:76px}}
