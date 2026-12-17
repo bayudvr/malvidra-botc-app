@@ -1,4 +1,4 @@
-import {parseScript,ScriptError} from './import-script.js';
+import {parseScript,ScriptError,imageLink} from './import-script.js';
 const MAX_PLAYERS = 20, MAX_ROLES = 200;
 const ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function code(n=10) {
@@ -48,11 +48,12 @@ function view(r,who) {
     pub.players=r.players.map(({token, ...p})=>({...p,connected:!!token}));
     pub.roles=r.roles;
     pub.script=r.script||null;
+    pub.nightChecks=r.nightChecks||{round:0,done:{}};pub.nightOrderSummary=r.nightOrderSummary||null;
     pub.nomination=r.nomination;
   } else if(who.kind==='player') {
     const p=getPlayer(r,who.playerId);
     const role=p.roleRevealed?getRole(r,p.roleId):null;
-    pub.self={id:p.id,name:p.name,role:role?{id:role.id,name:role.name,group:role.group,description:role.description}:null,message:p.message,myVote:r.nomination?.votes[p.id]||null};
+    pub.self={id:p.id,name:p.name,role:role?{id:role.id,name:role.name,group:role.group,description:role.description,icon:role.icon||''}:null,message:p.message,myVote:r.nomination?.votes[p.id]||null};
   }
   return {...pub,viewer:who.kind};
 }
@@ -81,7 +82,7 @@ function hostAction(r,b){
     case 'title':r.title=clean(b.title,60)||r.title;break;
     case 'phase':{
       ensure(['setup','night','day','ended'].includes(b.phase),'Invalid phase');
-      if(b.phase==='night'&&r.phase!=='night')r.round++;
+      if(b.phase==='night'&&r.phase!=='night'){r.round++;r.nightChecks={round:r.round,done:{}};}
       r.phase=b.phase;
       if(r.phase!=='day'&&r.nomination?.open)r.nomination.open=false;
       append(r,r.phase==='setup'?'Preparation':r.phase==='ended'?'Session ended':(r.phase==='night'?'Night ':'Day ')+Math.max(1,r.round));break;
@@ -97,18 +98,30 @@ function hostAction(r,b){
       if(b.nightReminder!==undefined)obj.nightReminder=clean(b.nightReminder,1800);
       if(b.otherNightReminder!==undefined)obj.otherNightReminder=clean(b.otherNightReminder,1800);
       if(b.roleReminders!==undefined)obj.roleReminders=clean(b.roleReminders,1050).split(',').map(t=>clean(t,35)).filter(Boolean).slice(0,30);
+      if(b.icon!==undefined){
+        ensure(b.icon===''||imageLink(b.icon),'Enter a direct HTTPS image URL');
+        obj.icon=imageLink(b.icon);
+      }
       if(existing)Object.assign(existing,obj,{unresolved:false});else r.roles.push(obj);break;
     }
     case 'role-import':{
       ensure(r.phase==='setup','Import scripts during setup only');
       const parsed=parseScript(b.script,b.catalog??null), next=r.roles.map(x=>({...x}));
-      let added=0,resolved=0,skipped=0;
+      let added=0,resolved=0,skipped=0,enriched=0;
       for(const imported of parsed.roles){
         const existing=next.find(x=>x.sourceId===imported.sourceId);
         if(existing){
           if(existing.unresolved&&!imported.unresolved){
             ensure(!next.some(x=>x.id!==existing.id&&x.name.toLowerCase()===imported.name.toLowerCase()),'Role name already exists: '+imported.name);
             Object.assign(existing,imported);resolved++;
+           }else if(!imported.unresolved){
+            // Fill missing supplemental fields without overwriting Storyteller edits.
+            let changed=false;
+            for(const k of ['icon','nightReminder','otherNightReminder','nightOrder','otherNight']){
+              if((existing[k]===undefined||existing[k]==='')&&imported[k]){existing[k]=imported[k];changed=true;}
+            }
+            for(const k of ['roleReminders','globalReminders'])if(!existing[k]?.length&&imported[k]?.length){existing[k]=imported[k];changed=true;}
+            if(changed)enriched++;else skipped++;
           }else skipped++;
           continue;
         }
@@ -118,7 +131,35 @@ function hostAction(r,b){
         next.push({...imported,id:id()});added++;
       }
       r.roles=next;
-      r.script={name:parsed.name||r.script?.name||'Imported script',author:parsed.author||'',added,resolved,skipped,unresolved:next.filter(x=>x.unresolved).length};
+      r.script={name:parsed.name||r.script?.name||'Imported script',author:parsed.author||'',added,resolved,skipped,enriched,unresolved:next.filter(x=>x.unresolved).length};
+      break;
+    }
+    case 'night-order-import':{
+      ensure(r.phase==='setup','Update night order during setup');
+      ensure(b.order&&typeof b.order==='object'&&!Array.isArray(b.order),'Night order must be a JSON object');
+      const entries=[['firstNight','nightOrder'],['otherNight','otherNight']];
+      const updates=[];
+      let applied=0;
+      for(const [field,prop] of entries){
+        if(b.order[field]===undefined)continue;
+        const list=b.order[field];ensure(Array.isArray(list)&&list.length<=501,'Invalid '+field+' order');
+        const ids=list.map(x=>typeof x==='string'?clean(x,80).toLowerCase():clean(x?.id,80).toLowerCase());
+        ensure(ids.every(Boolean)&&new Set(ids).size===ids.length,'Invalid or duplicate ID in '+field);
+        const matched=r.roles.filter(role=>ids.includes(role.sourceId)).length;
+        ensure(!ids.length||matched>0,'No matching role IDs for '+field);
+        updates.push({prop,ids});
+        applied+=matched;
+      }
+      ensure(entries.some(([field])=>Array.isArray(b.order[field])),'Provide firstNight or otherNight arrays');
+      for(const {prop,ids} of updates)for(const role of r.roles){if(role.sourceId)role[prop]=ids.indexOf(role.sourceId)+1;}
+      r.nightOrderSummary={applied};break;
+    }
+    case 'night-check':{
+      ensure(r.phase==='night'&&r.round===b.round,'The active night has changed',409);
+      const x=p();ensure(x.roleId&&getRole(r,x.roleId)&&!getRole(r,x.roleId).unresolved,'Assign a complete role first');
+      ensure(x.roleId===b.roleId,'Seat role changed. Refresh the ledger',409);
+      if(!r.nightChecks||r.nightChecks.round!==r.round)r.nightChecks={round:r.round,done:{}};
+      if(b.done===true)r.nightChecks.done[x.id]=x.roleId;else delete r.nightChecks.done[x.id];
       break;
     }
     case 'role-delete':{
@@ -187,7 +228,7 @@ function hostAction(r,b){
     }
     case 'vote-clear':r.nomination=null;break;
     case 'reset':{
-      r.phase='setup';r.round=0;r.nomination=null;r.log=[];
+      r.phase='setup';r.round=0;r.nomination=null;r.log=[];r.nightChecks={round:0,done:{}};
       for(const x of r.players)Object.assign(x,{alive:true,roleId:null,roleRevealed:false,tags:[],notes:'',message:''});append(r,'New session prepared');break;
     }
     default:throw new Problem('Unknown action');
