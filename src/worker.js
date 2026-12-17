@@ -128,6 +128,27 @@ function hostAction(r,b){
     case 'role-assign':{
       ensure(!b.roleId||getRole(r,b.roleId),'Role not found');ensure(!b.roleId||!getRole(r,b.roleId).unresolved,'Resolve the role details before assigning');const x=p();x.roleId=b.roleId||null;x.roleRevealed=false;break;
     }
+    case 'pool-assign':{
+      ensure(r.phase==='setup','Assign a role pool during setup only');
+      ensure(r.players.length>0,'Add player seats first');
+      ensure(Array.isArray(b.seatIds)&&b.seatIds.length===r.players.length&&new Set(b.seatIds).size===r.players.length&&r.players.every(x=>b.seatIds.includes(x.id)),'Player seats changed. Review the pool and try again',409);
+      ensure(Array.isArray(b.roleIds)&&b.roleIds.length===r.players.length,'Choose exactly one role per seat');
+      const pool=b.roleIds.slice();
+      ensure(pool.every(rid=>typeof rid==='string'&&getRole(r,rid)&&!getRole(r,rid).unresolved),'Pool contains an unavailable or unresolved role');
+      ensure(b.allowDuplicates===true||new Set(pool).size===pool.length,'Duplicate roles are disabled');
+      if(b.targets!==undefined){
+        ensure(Array.isArray(b.targets)&&b.targets.length<=MAX_ROLES,'Invalid category targets');
+        const groups=new Map();for(const rid of pool){const g=getRole(r,rid).group;groups.set(g,(groups.get(g)||0)+1);}
+        const seen=new Set();
+        for(const row of b.targets){
+          ensure(row&&typeof row.group==='string'&&!seen.has(row.group)&&Number.isInteger(row.count)&&row.count>=0&&row.count<=r.players.length,'Invalid category target');
+          seen.add(row.group);ensure((groups.get(row.group)||0)===row.count,'Selected roles do not match category targets');
+        }
+      }
+      for(let i=pool.length-1;i>0;i--){const j=Math.floor(crypto.getRandomValues(new Uint32Array(1))[0]/4294967296*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];}
+      r.players.forEach((x,i)=>{x.roleId=pool[i];x.roleRevealed=false;});
+      break;
+    }
     case 'shuffle':{
       ensure(r.players.length>=2&&r.players.every(x=>x.roleId),'Assign one role per seat first');
       const pool=r.players.map(x=>x.roleId);
