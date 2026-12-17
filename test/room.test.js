@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker,{Room} from '../src/worker.js';
+
+function setup(){
+ class Storage {
+  value; queue=Promise.resolve();
+  async get(){return structuredClone(this.value)}
+  async put(k,v){this.value=structuredClone(v)}
+  transaction(fn){const next=this.queue.then(()=>fn(this));this.queue=next.catch(()=>{});return next}
+ }
+ const rooms=new Map();
+ const env={ROOMS:{idFromName:x=>x,get(x){if(!rooms.has(x))rooms.set(x,new Room({storage:new Storage()}));return rooms.get(x)}},ASSETS:{fetch:()=>new Response('asset')}};
+ async function req(path,method='GET',data,token){
+  const res=await worker.fetch(new Request('https://grimoire.example/api/'+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'Content-Type':'application/json'}:{})},...(data?{body:JSON.stringify(data)}:{})}),env);
+  return {status:res.status,data:await res.json()};
+ }
+ return {req};
+}
+test('separate host, player, spectator views; reveal only own role; private notes and invitation handling',async()=>{
+ const {req}=setup(),created=await req('rooms','POST',{title:'Test town'});
+ assert.equal(created.status,201);const {code,token}=created.data, prefix='rooms/'+code+'/';
+ const join1=await req(prefix+'join','POST',{name:'A'}),join2=await req(prefix+'join','POST',{name:'B'});
+ const host=()=>req(prefix+'state','GET',undefined,token);
+ const act=(data)=>req(prefix+'action','POST',data,token);
+ const [a,b]=(await host()).data.players;
+ assert.equal((await req(prefix+'action','POST',{type:'notes',playerId:b.id,notes:'hack'},join1.data.token)).status,403);
+ await act({type:'role-save',name:'Lantern',group:'Custom',description:'PRIVATE ROLE A',nightOrder:1});
+ await act({type:'role-save',name:'Ash',group:'Custom',description:'PRIVATE ROLE B',nightOrder:2});
+ const [r1,r2]=(await host()).data.roles;
+ await act({type:'role-assign',playerId:a.id,roleId:r1.id});await act({type:'role-assign',playerId:b.id,roleId:r2.id});
+ await act({type:'notes',playerId:a.id,notes:'SECRET NOTE'});
+ await act({type:'tag',playerId:a.id,tag:'Red herring'});
+ await act({type:'message',playerId:a.id,message:'PERSONAL MESSAGE'});
+ let spectator=(await req(prefix+'state')).data;
+ assert.equal(spectator.viewer,'spectator');assert.equal(spectator.roles,undefined);assert.equal(spectator.players[0].roleId,undefined);
+ assert.ok(!JSON.stringify(spectator).includes('SECRET NOTE'));assert.ok(!JSON.stringify(spectator).includes('PRIVATE ROLE'));assert.ok(!JSON.stringify(spectator).includes('PERSONAL MESSAGE'));
+ let one=(await req(prefix+'state','GET',undefined,join1.data.token)).data;
+ assert.equal(one.self.role,null);
+ await act({type:'reveal',playerId:a.id,reveal:true});await act({type:'reveal',playerId:b.id,reveal:true});
+ one=(await req(prefix+'state','GET',undefined,join1.data.token)).data;
+ assert.equal(one.self.role.name,'Lantern');assert.equal(one.self.message,'PERSONAL MESSAGE');assert.ok(!JSON.stringify(one).includes('PRIVATE ROLE B'));assert.ok(!JSON.stringify(one).includes('SECRET NOTE'));assert.ok(!JSON.stringify(one).includes('Red herring'));
+ const two=(await req(prefix+'state','GET',undefined,join2.data.token)).data;assert.equal(two.self.role.name,'Ash');assert.ok(!JSON.stringify(two).includes('PERSONAL MESSAGE'));
+ await act({type:'add',name:'C'});const c=(await host()).data.players[2];assert.ok(c.invite);
+ await act({type:'lock',open:false});assert.equal((await req(prefix+'join','POST',{name:'D'})).status,403);
+ const claim=await req(prefix+'join','POST',{invite:c.invite});assert.equal(claim.status,201);assert.equal(claim.data.state.self.name,'C');
+ assert.equal((await req(prefix+'join','POST',{invite:c.invite})).status,403);
+ assert.equal((await host()).data.players[2].invite,null);
+ assert.ok(!(await host()).data.players.some(x=>x.token));
+ await act({type:'invite-reset',playerId:c.id});
+ assert.equal((await req(prefix+'state','GET',undefined,claim.data.token)).data.viewer,'spectator');
+});
+test('phase, voting, result, reset and room isolation',async()=>{
+ const {req}=setup();const {code,token}=(await req('rooms','POST',{})).data;const prefix='rooms/'+code+'/';
+ const join=await req(prefix+'join','POST',{name:'A'});const j2=await req(prefix+'join','POST',{name:'B'});
+ const a=join.data.state.self.id,b=j2.data.state.self.id;
+ const act=(data)=>req(prefix+'action','POST',data,token);
+ assert.equal((await act({type:'nominate',nominator:a,target:b})).status,400);
+ await act({type:'phase',phase:'night'});await act({type:'phase',phase:'day'});
+ await act({type:'nominate',nominator:a,target:b});
+ const votes=await Promise.all([req(prefix+'action','POST',{type:'vote',vote:'yes'},join.data.token),req(prefix+'action','POST',{type:'vote',vote:'no'},j2.data.token)]);
+ assert.ok(votes.every(v=>v.status===200));
+ let pub=(await req(prefix+'state')).data;assert.equal(pub.nomination.yes,1);assert.equal(pub.nomination.no,1);assert.equal(pub.nomination.votes,undefined);
+ await act({type:'vote-close'});pub=(await req(prefix+'state')).data;assert.equal(pub.nomination.votes[a],'yes');
+ assert.equal((await req(prefix+'action','POST',{type:'vote',vote:'yes'},join.data.token)).status,400);
+ const other=(await req('rooms','POST',{})).data;assert.equal((await req('rooms/'+other.code+'/state','GET',undefined,token)).data.viewer,'spectator');
+ await act({type:'reset'});const reset=(await req(prefix+'state','GET',undefined,token)).data;assert.equal(reset.phase,'setup');assert.equal(reset.round,0);assert.equal(reset.players.length,2);assert.equal(reset.nomination,null);
+ assert.equal((await req(prefix+'init','POST',{})).status,404);
+});
+test('reject duplicate names, invalid room, unauthorized actions',async()=>{
+ const {req}=setup();const {code}=(await req('rooms','POST',{})).data,p='rooms/'+code+'/';
+ assert.equal((await req(p+'join','POST',{name:'A'})).status,201);
+ assert.equal((await req(p+'join','POST',{name:'a'})).status,400);
+ assert.equal((await req(p+'action','POST',{type:'reset'})).status,403);
+ assert.equal((await req('rooms/AAAAAAAAAA/state')).status,404);
+});

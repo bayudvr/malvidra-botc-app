@@ -1,3 +1,57 @@
 # Malvidra Grimoire
 
-Original Storyteller companion for social deduction sessions. Initial development is on the `dev` branch.
+An original, independent, unofficial Storyteller companion for social-deduction tabletop sessions. It uses a distinct Malvidra-styled interface, user-authored role cards, and no publisher artwork, official scripts, role text, or automated game rules.
+
+## What is included
+
+- Private Storyteller room with a live town circle, ordered seats (up to 20), living/dead state and public join control.
+- Players can join from a phone using a shareable room code/link. The host can also add offline seats and send one-time personal invitation links.
+- A custom role library, manual assignments, shuffling the assignments you selected, private reveal, and custom night order.
+- Private reminders (including Drunk, Poisoned, Red herring and custom labels), random living-seat reminder helper, host-only notes, and individual messages.
+- Day/night phase tracking, a generic nomination and public vote tracker, player ballot buttons, manual proxy recording, and public activity log. The Storyteller decides the actual rules and outcomes.
+- Separate public spectator/OBS view. Player responses include only their own revealed role and message. Other roles, reminders, notes and invitations are never returned to public/player responses.
+- Reset for a new session while retaining seats and custom role library.
+
+## Run locally
+
+Node.js 20+ (tested with Node.js 24).
+
+```sh
+npm start
+# http://localhost:8787
+npm test
+```
+
+The dependency-free local server saves session state to `.local-data/` (gitignored). For phone testing on the same Wi-Fi, open the laptop LAN IP on port 8787. Firewall settings may need adjustment. Local data is not automatically migrated to the deployed Cloudflare environment.
+
+## Cloudflare Workers
+
+The production Worker serves static assets from `public/`. Each town uses its own SQLite-backed Durable Object, via the `ROOMS` binding. No Supabase, Vercel, Discord token, database URL, or manual environment variables are required. Room state persists across Worker requests. Clients synchronize with short polling while the room is open.
+
+```sh
+npm install
+npx wrangler login
+npm run deploy
+```
+
+Use the workers.dev URL returned by Wrangler. Wrangler provisions the Durable Object binding through the included migration. Alternatively use Cloudflare Dashboard → Workers & Pages → Create → connect GitHub repository `bayudvr/malvidra-botc-app`, production branch `main`, deploy command `npx wrangler deploy`, root directory `/`. The configuration is in `wrangler.jsonc`. Do not enable preview deployments on `dev` if you want production-only deployment.
+
+## Host workflow
+
+1. Create a town. Share **Invite players**, or add seats manually and copy each personal invite.
+2. Enter your own role names, categories, descriptions and optional night order in **Role library**.
+3. Assign roles to seats. Use Session tools → Shuffle assigned roles if desired. The shuffle uses the pool chosen by you; it does not calculate game-specific balance.
+4. Reveal roles individually or together. A player sees their own assignment only when revealed. Add private reminders and notes, or send an individual message.
+5. Start night/day; follow the custom night ledger; open nominations and collect ballots during day.
+6. Copy **OBS view** to an OBS Browser Source. This reads only public data, even if the same browser has a saved host session. To capture the full secret grimoire for a private archival stream, use the host view and keep the stream inaccessible to players.
+7. Reset to start a fresh session.
+
+## Privacy and limitations
+
+Room codes identify shared public town state; only send them to the intended participants. Host and player bearer keys are randomly generated and kept in browser local storage. Copy the PRIVATE host recovery link from Session tools and store it securely; whoever has the link controls the grimoire. Personal invites can be reissued by the host. Joining can be locked. This first release has no account login, Discord bot/token integration, built-in publisher role database, automatic game adjudication or billing controls; the role library is per room. It is suitable for trusted groups, not a hardened public multi-tenant service. The site does not record audio. Reactive Images and Discord voice can still be managed in OBS separately.
+
+In local development the Node server is intended for trusted local networks; deploy behind HTTPS for remote use.
+
+## Tests
+
+`npm test` covers role privacy, host authorization, one-time invites, room isolation, phase/voting transitions, reset and invalid actions.
